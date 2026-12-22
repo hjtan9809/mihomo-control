@@ -186,4 +186,56 @@ assert_eq(updated[1].name, "Home Lab", "upsert replaces server")
 local reduced = logic.delete_server(updated, "home")
 assert_eq(#reduced, 0, "delete removes server")
 
+-- Subscription-Userinfo header parsing (quota display).
+local header_dump = "HTTP/2 200 \r\nserver: caddy\r\nSubscription-Userinfo: upload=455727941; download=6174315083; total=1073741824000; expire=1798675200\r\n\r\n"
+
+local header = logic.find_subscription_userinfo(header_dump)
+assert_eq(header, "upload=455727941; download=6174315083; total=1073741824000; expire=1798675200", "userinfo header extracted")
+
+local info = logic.parse_subscription_userinfo(header)
+assert_eq(info.upload, 455727941, "upload parsed")
+assert_eq(info.download, 6174315083, "download parsed")
+assert_eq(info.total, 1073741824000, "total parsed")
+assert_eq(info.expire, 1798675200, "expire parsed")
+
+local summary = logic.summarize_subscription(info)
+assert_eq(summary.used, 455727941 + 6174315083, "used is upload + download")
+assert_eq(summary.total, 1073741824000, "total kept")
+
+-- Panels that answer with human units and spacing.
+local human = logic.parse_subscription_userinfo("upload=1.5 GB; download=512 MB; total=100.00GB; expire=0")
+assert_eq(human.upload, math.floor(1.5 * 1024 ^ 3), "human unit upload")
+assert_eq(human.download, 512 * 1024 ^ 2, "human unit download")
+assert_eq(human.total, 100 * 1024 ^ 3, "human unit total")
+
+-- Redirects repeat the header block; the last one wins.
+local redirected = "Subscription-Userinfo: upload=1; download=2; total=3; expire=0\r\n\r\nSubscription-Userinfo: upload=10; download=20; total=30; expire=0\r\n"
+assert_eq(logic.find_subscription_userinfo(redirected), "upload=10; download=20; total=30; expire=0", "last header block wins")
+
+assert(logic.find_subscription_userinfo("HTTP/2 204\r\n\r\n") == nil, "missing header returns nil")
+assert(logic.parse_subscription_userinfo(nil) == nil, "nil header value")
+assert(logic.parse_subscription_userinfo("foo=1") == nil, "unknown keys are ignored")
+local rest, global = logic.split_global_group({
+  { name = "GLOBAL", type = "Selector", now = "node-a", members = { { name = "node-a" } } },
+  { name = "Proxy", type = "Selector" },
+  { name = "Auto", type = "URLTest" },
+})
+assert_eq(#rest, 2, "GLOBAL removed from the group list")
+assert_eq(rest[1].name, "Proxy", "other groups kept in order")
+assert_eq(global ~= nil and global.now, "node-a", "global selector keeps its members")
+
+local no_global, missing = logic.split_global_group({ { name = "Proxy" } })
+assert_eq(#no_global, 1, "groups kept when GLOBAL is absent")
+assert(missing == nil, "no global selector without a GLOBAL group")
+
+assert_eq(logic.clamp_quota_minutes(5), 5, "quota minutes pass through")
+assert_eq(logic.clamp_quota_minutes(0), 1, "quota minutes floor at 1")
+assert_eq(logic.clamp_quota_minutes(121), 120, "quota minutes cap at 120")
+assert_eq(logic.clamp_quota_minutes(nil), 5, "quota minutes default at 5")
+assert_eq(logic.clamp_quota_minutes("7.9"), 7, "quota minutes truncate strings")
+
+assert_eq(logic.parse_byte_count("12"), 12, "plain byte count")
+assert_eq(logic.parse_byte_count("0"), 0, "zero byte count")
+assert(logic.parse_byte_count("abc") == nil, "garbage byte count")
+
 print("mihomo-control group_logic tests: ok")

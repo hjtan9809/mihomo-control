@@ -1,6 +1,8 @@
 # Mihomo Control — monitor and control a Mihomo (Clash Meta) external
-# controller: live traffic, proxy mode, group selection, latency tests and
-# active connections, locally (127.0.0.1) or on a remote host.
+# controller: live traffic, subscription quota, proxy mode, group selection,
+# latency tests and active connections, locally (127.0.0.1) or on a remote
+# host. The status chip starts and stops the local mihomo.service through
+# systemd, and the subscription URL supplies the used/total quota.
 #
 # The service entry owns every HTTP request and publishes "mihomo.*" state;
 # the widget, panel and shortcut are pure subscribers and send commands
@@ -8,14 +10,14 @@
 
 id = "mdj2812/mihomo-control"
 name = "Mihomo Control"
-version = "0.2.1"
+version = "0.4.3"
 plugin_api = 43
 author = "mdj2812"
 license = "MIT"
 icon = "cat"
 description = "Monitor and control Mihomo (Clash Meta) — live traffic, proxy mode, group selection, and connections, local or remote."
 tags = ["network", "indicator", "utility", "bar", "panel", "service", "shortcut"]
-dependencies = ["jq"]
+dependencies = ["jq", "curl"]
 
 # ── Shared settings ──────────────────────────────────────────────────────────
 [[setting]]
@@ -61,6 +63,22 @@ type = "string"
 default = "https://www.gstatic.com/generate_204"
 label_key = "settings.test_url.label"
 description_key = "settings.test_url.description"
+
+[[setting]]
+key = "subscription_url"
+type = "string"
+default = ""
+label_key = "settings.subscription_url.label"
+description_key = "settings.subscription_url.description"
+
+[[setting]]
+key = "quota_refresh_minutes"
+type = "int"
+default = 5
+min = 1
+max = 120
+label_key = "settings.quota_refresh_minutes.label"
+description_key = "settings.quota_refresh_minutes.description"
 
 [[setting]]
 key = "refresh_interval"

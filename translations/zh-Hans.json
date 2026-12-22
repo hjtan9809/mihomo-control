@@ -10,7 +10,6 @@
     "proxy_selected": "已选择代理",
     "proxy_selected_body": "{group} → {proxy}",
     "request_failed": "Mihomo 请求失败",
-    "restarting": "Mihomo 正在重启",
     "self_test_failed": "Mihomo 自检失败",
     "self_test_failed_body": "请查看 Noctalia 日志或 mihomo.self_test 状态了解详情。",
     "self_test_passed": "Mihomo 自检通过",
@@ -19,7 +18,13 @@
     "server_deleted": "服务器配置已删除",
     "server_invalid": "请检查服务器名称、主机和端口",
     "server_saved": "服务器配置已保存",
-    "server_switched": "已切换监控服务器"
+    "server_switched": "已切换监控服务器",
+    "service_denied": "权限被拒绝，或 polkit 授权窗口被取消（{command}）",
+    "service_exit": "{command} 退出码 {code}",
+    "service_failed": "服务控制失败",
+    "service_no_elevation": "系统 PATH 中未找到 pkexec 或 sudo",
+    "service_started": "Mihomo 服务已启动",
+    "service_stopped": "Mihomo 服务已停止"
   },
   "panel": {
     "connections": "条连接",
@@ -30,7 +35,6 @@
       "one": "{count} 个成员",
       "other": "{count} 个成员"
     },
-    "memory": "内存",
     "mode_direct": "直连",
     "mode_global": "全局",
     "mode_rule": "规则",
@@ -43,7 +47,6 @@
     "proxy_groups": "策略组",
     "refresh": "刷新",
     "refresh_tooltip": "刷新数据（右键重新加载插件）",
-    "restart": "重启",
     "server": "服务器",
     "server_add": "添加服务器",
     "server_cancel": "取消",
@@ -57,10 +60,19 @@
     "status_connecting": "连接中",
     "status_offline": "离线",
     "status_online": "在线",
+    "status_start_tooltip": "点击启动 mihomo 服务",
+    "status_stop_tooltip": "点击停止 mihomo 服务",
     "test_all": "全部测试",
     "timeout": "超时",
     "title": "Mihomo 控制",
-    "traffic": "流量"
+    "traffic": "流量",
+    "usage": "已用 {used} / {total}（{percent}%）",
+    "usage_expires": "订阅到期 {date}",
+    "usage_none": "已用 — · 订阅未返回用量",
+    "usage_unconfigured": "已用 — · 未设置订阅地址",
+    "usage_unlimited": "已用 {used} / 不限",
+    "global_select_disabled_tooltip": "只有选择「全局」模式后才可用",
+    "global_select_tooltip": "全局模式下使用的节点（GLOBAL 策略组）"
   },
   "settings": {
     "allow_insecure_tls": {
@@ -121,6 +133,10 @@
       "description": "Mihomo 配置中的外部控制器密钥；未启用认证时留空。",
       "label": "密钥"
     },
+    "subscription_url": {
+      "description": "会返回 Subscription-Userinfo 响应头的订阅链接，其 upload/download/total 用于显示已用流量。",
+      "label": "订阅地址"
+    },
     "test_url": {
       "description": "延迟测试使用的 URL；留空则使用各策略组配置的测试 URL。",
       "label": "测试 URL"
@@ -128,6 +144,10 @@
     "use_https": {
       "description": "使用 https:// 而非 http://（external-controller-tls 或 TLS 反向代理）。",
       "label": "HTTPS"
+    },
+    "quota_refresh_minutes": {
+      "description": "订阅用量轮询间隔，单位分钟（1–120）。",
+      "label": "订阅用量刷新（分钟）"
     }
   },
   "shortcut": {

@@ -5,10 +5,19 @@ local M = {}
 
 M.PROXIES_INLINE_DECODE_LIMIT = 65536
 M.CONNECTIONS_INLINE_DECODE_LIMIT = 8192
+M.QUOTA_INTERVAL_MINUTES = { min = 1, max = 120, default = 5 }
+M.GLOBAL_GROUP_NAME = "GLOBAL"
+M.SUBSCRIPTION_USERINFO_HEADER = "subscription-userinfo"
 
 function M.clamp_interval(seconds)
   local value = tonumber(seconds) or 2
   return math.max(1, math.min(60, value))
+end
+
+function M.clamp_quota_minutes(minutes)
+  local limits = M.QUOTA_INTERVAL_MINUTES
+  local value = math.floor(tonumber(minutes) or limits.default)
+  return math.max(limits.min, math.min(limits.max, value))
 end
 
 function M.normalize_group_order(raw_order)
@@ -117,6 +126,104 @@ end
 
 function M.proxies_body_needs_external_decode(body)
   return type(body) == "string" and #body > M.PROXIES_INLINE_DECODE_LIMIT
+end
+
+-- Subscription accounting travels in the "Subscription-Userinfo" response
+-- header of the subscription URL: upload, download, total and expire, normally
+-- plain byte counts, but some panels answer "100.00 GB" instead.
+local BYTE_UNITS = { k = 1024, m = 1024 ^ 2, g = 1024 ^ 3, t = 1024 ^ 4, p = 1024 ^ 5 }
+
+local function trim_value(value)
+  return (tostring(value):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function M.parse_byte_count(raw)
+  if type(raw) == "number" then
+    return math.max(0, math.floor(raw))
+  end
+  if type(raw) ~= "string" then
+    return nil
+  end
+  local text = raw:gsub("%s", "")
+  local number, unit = text:match("^(%d+%.?%d*)([KkMmGgTtPp]?)[Bb]?$")
+  local value = tonumber(number)
+  if value == nil then
+    return nil
+  end
+  if unit ~= "" then
+    value = value * (BYTE_UNITS[unit:lower()] or 1)
+  end
+  return math.floor(value)
+end
+
+-- Header dump lines ("name: value") -> the last Subscription-Userinfo value,
+-- since redirects repeat the header block and only the final one counts.
+function M.find_subscription_userinfo(headers)
+  if type(headers) ~= "string" then
+    return nil
+  end
+  local latest = nil
+  for line in headers:gmatch("[^\r\n]+") do
+    local name, value = line:match("^(%a[%w%-_]*):%s*(.*)$")
+    if name ~= nil and name:lower() == M.SUBSCRIPTION_USERINFO_HEADER then
+      latest = value
+    end
+  end
+  return latest
+end
+
+function M.parse_subscription_userinfo(value)
+  if type(value) ~= "string" or value == "" then
+    return nil
+  end
+  local info = { upload = 0, download = 0, total = 0, expire = 0 }
+  local seen = false
+  for key, raw in value:gmatch("([%a%-_]+)%s*=%s*([^;,]+)") do
+    local name = key:lower()
+    local trimmed = trim_value(raw)
+    if name == "upload" then
+      info.upload = M.parse_byte_count(trimmed) or 0
+      seen = true
+    elseif name == "download" then
+      info.download = M.parse_byte_count(trimmed) or 0
+      seen = true
+    elseif name == "total" then
+      info.total = M.parse_byte_count(trimmed) or 0
+      seen = true
+    elseif name == "expire" then
+      info.expire = tonumber(trimmed) or 0
+      seen = true
+    end
+  end
+  if not seen then
+    return nil
+  end
+  return info
+end
+
+function M.summarize_subscription(info)
+  if type(info) ~= "table" then
+    return nil
+  end
+  return {
+    used = math.max(0, tonumber(info.upload) or 0) + math.max(0, tonumber(info.download) or 0),
+    total = math.max(0, tonumber(info.total) or 0),
+    expire = math.max(0, tonumber(info.expire) or 0),
+  }
+end
+
+-- GLOBAL is mihomo's global-mode selector, not a user policy group: it is
+-- surfaced as the extra selector next to the mode switch instead of a card.
+function M.split_global_group(groups)
+  local rest, global = {}, nil
+  for _, group in ipairs(type(groups) == "table" and groups or {}) do
+    if type(group) == "table" and group.name == M.GLOBAL_GROUP_NAME then
+      global = group
+    else
+      table.insert(rest, group)
+    end
+  end
+  return rest, global
 end
 
 function M.build_groups_from_proxies(proxies, default_test_url)

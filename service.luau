@@ -10,7 +10,7 @@
 --   { op = "mode", mode = "rule" | "global" | "direct" }
 --   { op = "delay_test", group = "<group>" }
 --   { op = "reorder_group", group = "<group>", index = <insertion index> }
---   { op = "restart" }                           POST /restart (core re-execs)
+--   { op = "service", action = "start" | "stop" }  systemctl on mihomo.service
 --   { op = "close_connections" }
 --   { op = "refresh" }
 --   { op = "select_server", id = "<server id>" }
@@ -20,15 +20,25 @@
 -- Endpoints used (MetaCubeX/Meta-Docs "API" reference):
 --   GET    /version /configs /connections /proxies      polling
 --   GET    /traffic                                     streamed (httpStream)
+--   (no endpoint)                                       subscription quota:
+--                                                       Subscription-Userinfo
+--                                                       header of the URL
 --   PATCH  /configs  {"mode": ...}                      switch proxy mode
 --   PUT    /proxies/<group> {"name": ...}               select group member
 --   GET    /group/<group>/delay?url=..&timeout=..       latency test
 --   DELETE /connections                                 close all connections
+--
+-- Process control is silent: the status chip asks for `pkexec systemctl
+-- start|stop mihomo.service`, so the polkit agent prompts and no terminal is
+-- opened. The subscription URL is polled with curl for its
+-- Subscription-Userinfo header, which carries upload/download/total/expire.
 
 local MODES = { rule = true, global = true, direct = true }
 local DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
 local GROUPS_REFRESH_EVERY = 5 -- every Nth tick, re-fetch /proxies
+local SUBSCRIPTION_USER_AGENT = "clash.meta/1.19.0" -- panels gate the header on it
 local STREAM_RETRY_EVERY = 5 -- ticks between traffic-stream retry attempts
+local SERVICE_UNIT = "mihomo.service"
 
 local function log(msg)
   noctalia.log("[mihomo-control/service] " .. tostring(msg))
@@ -64,6 +74,8 @@ local settings = {
   use_https = false,
   insecure = false,
   test_url = "",
+  subscription_url = "",
+  quota_interval = 300,
   interval = 2,
 }
 
@@ -76,8 +88,13 @@ local servers_store = {
 local servers_path = nil
 
 local function reload_settings()
+  local logic = require_group_logic()
+  local subscription_url = noctalia.getConfig("subscription_url")
+  settings.subscription_url = type(subscription_url) == "string" and noctalia.string.trim(subscription_url) or ""
+  settings.quota_interval = logic.clamp_quota_minutes(noctalia.getConfig("quota_refresh_minutes")) * 60
+
   local interval = tonumber(noctalia.getConfig("refresh_interval")) or 2
-  settings.interval = require_group_logic().clamp_interval(interval)
+  settings.interval = logic.clamp_interval(interval)
 
   if type(servers_store) ~= "table" then
     servers_store = { activeId = "", servers = {}, groupOrders = {} }
@@ -156,6 +173,8 @@ local state = {
   config = { mode = "rule", mixedPort = 0, port = 0, socksPort = 0, allowLan = false, ipv6 = false },
   traffic = { up = 0, down = 0, upTotal = 0, downTotal = 0 },
   connections = { count = 0, downloadTotal = 0, uploadTotal = 0, memory = 0 },
+  quota = { ready = false, configured = false, used = 0, total = 0, expire = 0 },
+  global = { name = "GLOBAL", type = "Selector", now = nil, members = {} },
   groups = {},
   delay = {},
 }
@@ -320,12 +339,14 @@ local function reset_published_runtime_state()
   state.traffic = { up = 0, down = 0, upTotal = 0, downTotal = 0 }
   state.connections = { count = 0, downloadTotal = 0, uploadTotal = 0, memory = 0 }
   state.groups = {}
+  state.global = { name = "GLOBAL", type = "Selector", now = nil, members = {} }
   state.delay = {}
   publish("connection")
   publish("config")
   publish("traffic")
   publish("connections")
   publish("groups")
+  publish("global")
   publish("delay")
 end
 
@@ -530,13 +551,18 @@ local function merge_delays(group_name)
   end
 end
 
+-- GLOBAL is pulled out of the card list and published on its own so the panel
+-- can offer it as the global-mode selector next to the mode switch.
 local function publish_proxy_groups(groups)
   apply_group_order(groups)
-  state.groups = groups
-  for _, group in groups do
+  local rest, global = require_group_logic().split_global_group(groups)
+  state.groups = rest
+  state.global = global or { name = "GLOBAL", type = "Selector", now = nil, members = {} }
+  for _, group in rest do
     merge_delays(group.name)
   end
   publish("groups")
+  publish("global")
 end
 
 local function poll_proxies_from_body(body)
@@ -595,6 +621,108 @@ local function poll_proxies()
       poll_proxies_from_body(res.body or "")
     end)
   end)
+end
+
+-- ── Subscription quota ──────────────────────────────────────────────────────
+--
+-- The controller API does not expose subscription accounting, so the quota comes
+-- from the Subscription-Userinfo response header of the configured subscription
+-- URL. curl only dumps the headers (-o /dev/null -D -); the payload itself is
+-- discarded instead of being loaded into the plugin.
+
+local quota_polled_at = nil
+local quota_poll_pending = false
+local quota_epoch = 0
+
+local function publish_quota(quota)
+  state.quota = quota
+  publish("quota")
+end
+
+local function unready_quota()
+  return {
+    ready = false,
+    configured = settings.subscription_url ~= "",
+    used = 0,
+    total = 0,
+    expire = 0,
+  }
+end
+
+local function poll_quota_from_result(result)
+  local logic = require_group_logic()
+  if not result or tonumber(result.exitCode) ~= 0 then
+    log("subscription request failed: " .. tostring(result and result.stderr or "unknown error"))
+    publish_quota(unready_quota())
+    return
+  end
+  local summary = logic.summarize_subscription(
+    logic.parse_subscription_userinfo(logic.find_subscription_userinfo(result.stdout or ""))
+  )
+  if summary == nil then
+    log("subscription response carries no Subscription-Userinfo header")
+    publish_quota(unready_quota())
+    return
+  end
+  summary.ready = true
+  summary.configured = true
+  publish_quota(summary)
+end
+
+local function poll_quota()
+  local url = settings.subscription_url
+  quota_polled_at = os.time()
+  if url == "" then
+    publish_quota(unready_quota())
+    return
+  end
+  if quota_poll_pending then
+    return
+  end
+  if not noctalia.commandExists("curl") then
+    log("curl is missing; cannot read the Subscription-Userinfo header")
+    publish_quota(unready_quota())
+    return
+  end
+
+  quota_poll_pending = true
+  local epoch = quota_epoch
+  local started = noctalia.runAsync({
+    "curl",
+    "-sS",
+    "-L",
+    "--max-time",
+    "20",
+    "-A",
+    SUBSCRIPTION_USER_AGENT,
+    "-o",
+    "/dev/null",
+    "-D",
+    "-",
+    url,
+  }, function(result)
+    if epoch ~= quota_epoch then
+      return -- a newer URL already owns the in-flight slot
+    end
+    quota_poll_pending = false
+    safe_call("subscription quota", function()
+      poll_quota_from_result(result)
+    end)
+  end, 25000)
+
+  if not started then
+    quota_poll_pending = false
+    publish_quota(unready_quota())
+  end
+end
+
+-- The accounting only moves with real traffic, so the subscription URL is polled
+-- on its own clock (1-120 minutes) rather than on every status tick.
+local function maybe_poll_quota()
+  local now = os.time()
+  if quota_polled_at == nil or now - quota_polled_at >= settings.quota_interval then
+    poll_quota()
+  end
 end
 
 -- ── Traffic stream ──────────────────────────────────────────────────────────
@@ -680,6 +808,7 @@ local function reconnect_controller()
   poll_configs()
   poll_connections()
   poll_proxies()
+  poll_quota()
   start_traffic_stream()
 end
 
@@ -824,13 +953,77 @@ local function reorder_group(group_name, insertion_index)
   publish("groups")
 end
 
+-- What the panel's refresh button does: one pass over controller state, proxy
+-- groups and the subscription quota.
+local function refresh_status()
+  poll_version()
+  poll_configs()
+  poll_connections()
+  poll_proxies()
+  poll_quota()
+end
+
+-- ── Service control ─────────────────────────────────────────────────────────
+--
+-- The status chip starts and stops the Mihomo systemd unit. Elevation goes
+-- through pkexec, which hands the prompt to the session's polkit agent: the
+-- command is sent silently, no terminal is opened and no output is shown.
+-- sudo -n is only the fallback when pkexec is not installed, so a passwordless
+-- rule still works without a terminal.
+
+local function elevation_command(action)
+  local description = `systemctl {action} {SERVICE_UNIT}`
+  if noctalia.commandExists("pkexec") then
+    return { "pkexec", "systemctl", action, SERVICE_UNIT }, `pkexec {description}`
+  end
+  if noctalia.commandExists("sudo") then
+    return { "sudo", "-n", "systemctl", action, SERVICE_UNIT }, `sudo -n {description}`
+  end
+  return nil, nil
+end
+
+local function control_service(action)
+  if action ~= "start" and action ~= "stop" then
+    return
+  end
+
+  local argv, command = elevation_command(action)
+  if argv == nil then
+    noctalia.notifyError(noctalia.tr("notify.service_failed"), noctalia.tr("notify.service_no_elevation"))
+    return
+  end
+
+  local launched = noctalia.runAsync(argv, function(result)
+    safe_call("service control", function()
+      local exit_code = result and tonumber(result.exitCode) or 1
+      if exit_code == 0 then
+        noctalia.notify(
+          action == "start" and noctalia.tr("notify.service_started") or noctalia.tr("notify.service_stopped"),
+          command
+        )
+        -- The unit just changed state: re-poll everything, exactly like the
+        -- panel's refresh button, so the panel and widget settle without waiting
+        -- for the next tick.
+        refresh_status()
+        return
+      end
+      -- 126/127 mean the polkit prompt was dismissed or permission was denied.
+      local body = (exit_code == 126 or exit_code == 127)
+          and noctalia.tr("notify.service_denied", { command = command })
+        or noctalia.tr("notify.service_exit", { command = command, code = exit_code })
+      noctalia.notifyError(noctalia.tr("notify.service_failed"), body)
+    end)
+  end, 30000)
+
+  if not launched then
+    noctalia.notifyError(noctalia.tr("notify.service_failed"), command)
+  end
+end
+
 local function handle_command(cmd)
   local op = cmd.op
   if op == "refresh" then
-    poll_version()
-    poll_configs()
-    poll_connections()
-    poll_proxies()
+    refresh_status()
     return
   end
   if op == "select_server" then
@@ -940,6 +1133,10 @@ local function handle_command(cmd)
               candidate.now = proxy
             end
           end
+          if type(state.global) == "table" and state.global.name == group then
+            state.global.now = proxy
+            publish("global")
+          end
           publish("groups")
           noctalia.notify(
             noctalia.tr("notify.proxy_selected"),
@@ -970,19 +1167,8 @@ local function handle_command(cmd)
     end
     return
   end
-  if op == "restart" then
-    state.connection.status = "connecting"
-    state.connection.error = ""
-    publish("connection")
-    noctalia.notify(noctalia.tr("notify.restarting"))
-    request("POST", "/restart", auth_headers(), nil, function(res)
-      -- The core re-execs and drops the connection mid-response; a transport
-      -- failure with no status is the expected outcome, anything else is an error.
-      if success(res) or (not res.ok and res.status == 0) then
-        return
-      end
-      noctalia.notifyError(noctalia.tr("notify.request_failed"), `HTTP {res.status}`)
-    end)
+  if op == "service" then
+    control_service(tostring(cmd.action or ""))
     return
   end
   if op == "close_connections" then
@@ -1028,6 +1214,9 @@ local function run_self_test(quiet)
     "traffic_changed",
     logic.traffic_changed({ up = 1, down = 2, upTotal = 3, downTotal = 4 }, { up = 9, down = 2, upTotal = 3, downTotal = 4 })
   )
+
+  local quota_info = logic.summarize_subscription(logic.parse_subscription_userinfo("upload=1; download=2; total=3; expire=4"))
+  check("subscription_userinfo", quota_info ~= nil and quota_info.used == 3 and quota_info.total == 3)
 
   check("interval_at_load", interval_applied_at_load)
 
@@ -1086,6 +1275,7 @@ function update()
     if tick % GROUPS_REFRESH_EVERY == 1 then
       poll_proxies()
     end
+    maybe_poll_quota()
 
     if traffic_stream == nil and tick - stream_attempt_tick >= STREAM_RETRY_EVERY then
       stream_attempt_tick = tick
@@ -1095,6 +1285,8 @@ function update()
 end
 
 function onConfigChanged()
+  local previous_subscription_url = settings.subscription_url
+  local previous_quota_interval = settings.quota_interval
   sync_default_server_from_plugin_settings()
   reload_settings()
   apply_interval()
@@ -1103,15 +1295,23 @@ function onConfigChanged()
   else
     publish_servers()
   end
+  -- A new URL invalidates the cached quota; a new interval re-schedules it.
+  local url_changed = settings.subscription_url ~= previous_subscription_url
+  if url_changed or settings.quota_interval ~= previous_quota_interval then
+    quota_epoch += 1
+    quota_poll_pending = false
+    quota_polled_at = nil
+    if url_changed then
+      publish_quota(unready_quota())
+    end
+    poll_quota()
+  end
 end
 
 function onIpc(event, payload)
   safe_call("ipc:" .. tostring(event), function()
     if event == "refresh" then
-      poll_version()
-      poll_configs()
-      poll_connections()
-      poll_proxies()
+      refresh_status()
     elseif event == "self-test" then
       run_self_test(false)
     elseif event == "cmd" and payload then
@@ -1134,7 +1334,9 @@ publish("connection")
 publish("config")
 publish("traffic")
 publish("connections")
+publish("quota")
 publish("groups")
+publish("global")
 publish("delay")
 publish_servers()
 
@@ -1142,5 +1344,6 @@ poll_version()
 poll_configs()
 poll_connections()
 poll_proxies()
+poll_quota()
 start_traffic_stream()
 log("loaded, interval=" .. tostring(settings.interval) .. "s")

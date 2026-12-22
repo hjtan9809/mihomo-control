@@ -10,7 +10,6 @@
     "proxy_selected": "Proxy selected",
     "proxy_selected_body": "{group} → {proxy}",
     "request_failed": "Mihomo request failed",
-    "restarting": "Mihomo is restarting",
     "self_test_failed": "Mihomo self-test failed",
     "self_test_failed_body": "See Noctalia logs or mihomo.self_test state for details.",
     "self_test_passed": "Mihomo self-test passed",
@@ -19,7 +18,13 @@
     "server_deleted": "Server profile deleted",
     "server_invalid": "Check the server name, host, and port",
     "server_saved": "Server profile saved",
-    "server_switched": "Monitoring server switched"
+    "server_switched": "Monitoring server switched",
+    "service_denied": "Permission denied or the polkit prompt was dismissed ({command})",
+    "service_exit": "{command} exited with code {code}",
+    "service_failed": "Service control failed",
+    "service_no_elevation": "Neither pkexec nor sudo was found on PATH",
+    "service_started": "Mihomo service started",
+    "service_stopped": "Mihomo service stopped"
   },
   "panel": {
     "connections": "connections",
@@ -30,7 +35,6 @@
       "one": "{count} member",
       "other": "{count} members"
     },
-    "memory": "RAM",
     "mode_direct": "Direct",
     "mode_global": "Global",
     "mode_rule": "Rule",
@@ -43,7 +47,6 @@
     "proxy_groups": "Proxy groups",
     "refresh": "Refresh",
     "refresh_tooltip": "Refresh data (right-click to reload plugin)",
-    "restart": "Restart",
     "server": "Server",
     "server_add": "Add server",
     "server_cancel": "Cancel",
@@ -57,10 +60,19 @@
     "status_connecting": "Connecting",
     "status_offline": "Offline",
     "status_online": "Online",
+    "status_start_tooltip": "Click to start the mihomo service",
+    "status_stop_tooltip": "Click to stop the mihomo service",
     "test_all": "Test all",
     "timeout": "timeout",
     "title": "Mihomo Control",
-    "traffic": "Traffic"
+    "traffic": "Traffic",
+    "usage": "Used {used} / {total} ({percent}%)",
+    "usage_expires": "Subscription expires {date}",
+    "usage_none": "Used — · subscription reports no quota",
+    "usage_unconfigured": "Used — · set a subscription URL",
+    "usage_unlimited": "Used {used} / unlimited",
+    "global_select_disabled_tooltip": "Available only after selecting Global mode",
+    "global_select_tooltip": "Proxy used in global mode (the GLOBAL policy group)"
   },
   "settings": {
     "allow_insecure_tls": {
@@ -121,6 +133,10 @@
       "description": "External-controller secret from your Mihomo config; empty when authentication is disabled.",
       "label": "Secret"
     },
+    "subscription_url": {
+      "description": "Subscription link that answers with the Subscription-Userinfo header; its upload/download/total drive the used-quota display.",
+      "label": "Subscription URL"
+    },
     "test_url": {
       "description": "URL used for latency tests; empty uses each group's configured test URL.",
       "label": "Test URL"
@@ -128,6 +144,10 @@
     "use_https": {
       "description": "Connect with https:// instead of http:// (external-controller-tls or a TLS reverse proxy).",
       "label": "HTTPS"
+    },
+    "quota_refresh_minutes": {
+      "description": "Minutes between subscription-quota polls (1-120).",
+      "label": "Quota refresh (minutes)"
     }
   },
   "shortcut": {

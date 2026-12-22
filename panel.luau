@@ -6,12 +6,16 @@
 -- single owner of HTTP access.
 --
 -- Sections:
---   1. Header: title, connection status, close button.
---   2. Connection: mode select (rule/global/direct) and refresh button.
---   3. Traffic: live up/down rates, totals, memory, active connections, and
---      a "close all connections" action.
---   4. Proxy groups: one card per group — current selection, member select,
---      and a latency-test button.
+--   1. Header: title, connection status button (click starts or stops the
+--      Mihomo systemd service), refresh button, close button.
+--   2. Connection: mode select (rule/global/direct) plus the global-mode
+--      selector, which lists the GLOBAL policy group's members and is only
+--      usable while the mode is global.
+--   3. Traffic: live up/down rates, subscription quota usage (used/total from
+--      the subscription header), and the active connection count.
+--   4. Proxy groups: one card per group — current selection, members in two
+--      columns, and a latency-test button. GLOBAL lives in the mode row, so it
+--      does not get a card.
 
 local MODES = { "rule", "global", "direct" }
 local PLUGIN_ID = "mdj2812/mihomo-control"
@@ -23,6 +27,8 @@ local snapshot = {
   config = {},
   traffic = {},
   connections = {},
+  quota = {},
+  global = {},
   groups = {},
   servers = { activeId = "", list = {} },
 }
@@ -74,6 +80,8 @@ local function refresh_snapshot()
   snapshot.config = noctalia.state.get("mihomo.config") or snapshot.config
   snapshot.traffic = noctalia.state.get("mihomo.traffic") or snapshot.traffic
   snapshot.connections = noctalia.state.get("mihomo.connections") or snapshot.connections
+  snapshot.quota = noctalia.state.get("mihomo.quota") or snapshot.quota
+  snapshot.global = noctalia.state.get("mihomo.global") or snapshot.global
   snapshot.groups = noctalia.state.get("mihomo.groups") or snapshot.groups
   local servers = noctalia.state.get("mihomo.servers") or snapshot.servers
   local active_id = type(servers.activeId) == "string" and servers.activeId or ""
@@ -146,12 +154,39 @@ local function format_total(bytes)
   return string.format("%d B", value)
 end
 
-local function format_memory(bytes)
-  local value = tonumber(bytes) or 0
-  if value <= 0 then
-    return "—"
+-- Subscription quota from the Subscription-Userinfo header: upload + download
+-- against total, where a total of 0 means the plan has no data cap.
+local function quota_text()
+  local quota = snapshot.quota
+  if type(quota) ~= "table" or quota.configured ~= true then
+    return noctalia.tr("panel.usage_unconfigured")
   end
-  return format_total(value)
+  if quota.ready ~= true then
+    return noctalia.tr("panel.usage_none")
+  end
+  local used = tonumber(quota.used) or 0
+  local total = tonumber(quota.total) or 0
+  if total <= 0 then
+    return noctalia.tr("panel.usage_unlimited", { used = format_total(used) })
+  end
+  local percent = math.floor(used * 100 / total)
+  return noctalia.tr("panel.usage", {
+    used = format_total(used),
+    total = format_total(total),
+    percent = percent,
+  })
+end
+
+local function quota_tooltip()
+  local quota = snapshot.quota
+  if type(quota) ~= "table" or quota.configured ~= true then
+    return nil
+  end
+  local expire = tonumber(quota.expire) or 0
+  if expire <= 0 then
+    return nil
+  end
+  return noctalia.tr("panel.usage_expires", { date = noctalia.formatTime("%Y-%m-%d", expire) })
 end
 
 local function latency_text(delay)
@@ -458,7 +493,12 @@ local function server_editor_card()
   })
 end
 
-local function status_chip()
+-- The status chip doubles as the service switch: while mihomo is online a
+-- click stops the systemd unit, otherwise it starts it. It keeps the classic
+-- green/amber/red identity and highlights on hover so it reads as a button.
+local status_hovered = false
+
+local function status_button()
   local conn = snapshot.connection
   local online = conn.status == "online"
   local connecting = conn.status == "connecting"
@@ -467,9 +507,66 @@ local function status_chip()
     and noctalia.tr("panel.status_online")
     or (connecting and noctalia.tr("panel.status_connecting") or noctalia.tr("panel.status_offline"))
   local color = online and colors.online or (connecting and colors.connecting or colors.offline)
-  return ui.row({ gap = 6, align = "center", fill = "surface/0.6", radius = 999, paddingH = 10, paddingV = 4 }, {
+  local action = online and "stop" or "start"
+  local tooltip = noctalia.tr(action == "stop" and "panel.status_stop_tooltip" or "panel.status_start_tooltip")
+  return ui.row({
+    key = "status-button",
+    gap = 6,
+    align = "center",
+    fill = status_hovered and "surface_container" or "surface/0.6",
+    border = status_hovered and "primary" or "outline_variant",
+    borderWidth = 1,
+    radius = 999,
+    paddingH = 10,
+    paddingV = 4,
+    tooltip = tooltip,
+    onHover = function(hovered)
+      local next_hovered = hovered == "true" or hovered == true
+      if next_hovered ~= status_hovered then
+        status_hovered = next_hovered
+        render()
+      end
+    end,
+    onClick = function()
+      send_command({ op = "service", action = action })
+    end,
+  }, {
     ui.box({ width = 8, height = 8, radius = 4, fill = color }),
     ui.label({ text = text, fontSize = 12, color = "on_surface_variant" }),
+  })
+end
+
+-- The GLOBAL policy group as a selector: only global mode routes through it,
+-- so it stays disabled for rule and direct mode.
+local function global_selector()
+  local global = type(snapshot.global) == "table" and snapshot.global or {}
+  local members = type(global.members) == "table" and global.members or {}
+  local options = {}
+  local selected = 0
+  for _, member in ipairs(members) do
+    table.insert(options, member.name)
+    if member.name == global.now then
+      selected = #options - 1
+    end
+  end
+  local enabled = (snapshot.config.mode or "rule") == "global" and #options > 0
+  return ui.row({
+    key = "global-selector",
+    flexGrow = 1,
+    tooltip = noctalia.tr(enabled and "panel.global_select_tooltip" or "panel.global_select_disabled_tooltip"),
+  }, {
+    ui.select({
+      options = options,
+      selectedIndex = selected,
+      enabled = enabled,
+      flexGrow = 1,
+      onChange = function(index_text)
+        local chosen = members[(tonumber(index_text) or 0) + 1]
+        if chosen ~= nil then
+          send_command({ op = "select", group = "GLOBAL", proxy = chosen.name })
+        end
+      end,
+    }),
   })
 end
 
@@ -490,20 +587,18 @@ local function controls_row()
         noctalia.tr("panel.mode_direct"),
       },
       selectedIndex = index,
+      flexGrow = 1,
       onChange = function(index_text)
         local chosen = MODES[(tonumber(index_text) or 0) + 1]
         if chosen then
           send_command({ op = "mode", mode = chosen })
+          -- Enable the global selector right away instead of a poll later.
+          snapshot.config.mode = chosen
+          render()
         end
       end,
     }),
-    ui.button({
-      text = noctalia.tr("panel.restart"),
-      variant = "outline",
-      onClick = function()
-        send_command({ op = "restart" })
-      end,
-    }),
+    global_selector(),
   })
 end
 
@@ -543,11 +638,12 @@ local function traffic_card()
       ui.label({ text = `▼ {format_rate(traffic.down)}`, fontSize = 16, fontWeight = "bold", color = "primary" }),
       ui.label({ text = `▲ {format_rate(traffic.up)}`, fontSize = 16, fontWeight = "bold", color = "secondary" }),
     }),
-    ui.row({ gap = 16, align = "center" }, {
+    ui.row({ gap = 12, align = "center", tooltip = quota_tooltip() }, {
       ui.label({
-        text = `↓ {format_total(traffic.downTotal)} · ↑ {format_total(traffic.upTotal)} · {format_memory(connections.memory)} {noctalia.tr("panel.memory")}`,
+        text = quota_text(),
         color = "on_surface_variant",
         fontSize = 12,
+        flexGrow = 1,
       }),
     }),
   })
@@ -647,23 +743,39 @@ local function group_card(group)
   }
 
   if expanded and #group.members > 0 then
+    -- Members read as a two-column list; names ellipsize inside their cell.
     local member_rows = {}
+    local pending_cells = {}
     for _, member in ipairs(group.members) do
       local is_current = member.name == group.now
-      local delay_text = latency_text(member.delay)
-      local delay_color = latency_color(member.delay)
-      table.insert(member_rows, ui.row({ gap = 6, align = "center", onClick = function()
-        send_command({ op = "select", group = group.name, proxy = member.name })
-      end }, {
+      table.insert(pending_cells, ui.row({
+        key = `member-{group.name}-{member.name}`,
+        gap = 6,
+        align = "center",
+        flexGrow = 1,
+        onClick = function()
+          send_command({ op = "select", group = group.name, proxy = member.name })
+        end,
+      }, {
         ui.box({ width = 6, height = 6, radius = 3, fill = is_current and "primary" or "surface_container" }),
         ui.label({
           text = member.name,
           flexGrow = 1,
+          maxLines = 1,
           color = is_current and "on_surface" or "on_surface_variant",
           fontSize = 12,
         }),
-        ui.label({ text = delay_text, fontSize = 12, color = delay_color }),
+        ui.label({ text = latency_text(member.delay), fontSize = 12, color = latency_color(member.delay) }),
       }))
+      if #pending_cells == 2 then
+        table.insert(member_rows, ui.row({ gap = 10, align = "center" }, pending_cells))
+        pending_cells = {}
+      end
+    end
+    if #pending_cells > 0 then
+      -- Keep the lone last member at half width instead of stretching it.
+      table.insert(pending_cells, ui.spacer({ flexGrow = 1 }))
+      table.insert(member_rows, ui.row({ gap = 10, align = "center" }, pending_cells))
     end
     table.insert(children, ui.column({ gap = 3 }, member_rows))
   elseif expanded then
@@ -681,7 +793,6 @@ local function group_card(group)
     borderWidth = 1,
     radius = 10,
     padding = 10,
-    flexGrow = 1,
   }, children)
 end
 
@@ -689,7 +800,6 @@ local function group_slot(group, index)
   return ui.column({
     key = "group-slot-" .. group.name,
     gap = 3,
-    flexGrow = 1,
   }, {
     group_insertion_zone(index),
     group_card(group),
@@ -731,14 +841,9 @@ render = function()
         }),
       }),
     }
-    for i = 1, #groups, 2 do
-      local row_children = { group_slot(groups[i], i) }
-      if groups[i + 1] then
-        table.insert(row_children, group_slot(groups[i + 1], i + 1))
-      else
-        table.insert(row_children, ui.box({ flexGrow = 1 }))
-      end
-      table.insert(group_children, ui.row({ gap = 10, align = "start" }, row_children))
+    -- One card per row: the column stretches each slot across the full panel.
+    for i = 1, #groups do
+      table.insert(group_children, group_slot(groups[i], i))
     end
     table.insert(group_children, group_insertion_zone(#groups + 1))
     table.insert(body, ui.column({ gap = 10, fill = "surface/0.5", radius = 12, padding = 12 }, group_children))
@@ -754,7 +859,7 @@ render = function()
       ui.row({ align = "center", gap = 8 }, {
         ui.image({ path = "icon.png", width = 16, height = 16 }),
         ui.label({ text = noctalia.tr("panel.title"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
-        status_chip(),
+        status_button(),
         ui.button({
           glyph = "refresh",
           tooltip = noctalia.tr("panel.refresh_tooltip"),
@@ -792,6 +897,8 @@ for _, key in {
   "mihomo.config",
   "mihomo.traffic",
   "mihomo.connections",
+  "mihomo.quota",
+  "mihomo.global",
   "mihomo.groups",
   "mihomo.servers",
 } do
