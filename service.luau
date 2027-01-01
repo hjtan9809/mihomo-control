@@ -10,7 +10,11 @@
 --   { op = "mode", mode = "rule" | "global" | "direct" }
 --   { op = "delay_test", group = "<group>" }
 --   { op = "reorder_group", group = "<group>", index = <insertion index> }
---   { op = "service", action = "start" | "stop" }  systemctl on mihomo.service
+--   { op = "service", action = "start" | "stop" | "restart" }
+--                                                   systemctl on the unit that
+--                                                   matches the host OS:
+--                                                   mihomo.service, or Fedora's
+--                                                   clash-meta.service
 --   { op = "close_connections" }
 --   { op = "refresh" }
 --   { op = "select_server", id = "<server id>" }
@@ -29,16 +33,16 @@
 --   DELETE /connections                                 close all connections
 --
 -- Process control is silent: the status chip asks for `pkexec systemctl
--- start|stop mihomo.service`, so the polkit agent prompts and no terminal is
--- opened. The subscription URL is polled with curl for its
--- Subscription-Userinfo header, which carries upload/download/total/expire.
+-- start|stop|restart <unit>`, so the polkit agent prompts and no terminal is
+-- opened. The unit name follows the host OS (see "Service unit" below). The
+-- subscription URL is polled with curl for its Subscription-Userinfo header,
+-- which carries upload/download/total/expire.
 
 local MODES = { rule = true, global = true, direct = true }
 local DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
 local GROUPS_REFRESH_EVERY = 5 -- every Nth tick, re-fetch /proxies
 local SUBSCRIPTION_USER_AGENT = "clash.meta/1.19.0" -- panels gate the header on it
 local STREAM_RETRY_EVERY = 5 -- ticks between traffic-stream retry attempts
-local SERVICE_UNIT = "mihomo.service"
 
 local function log(msg)
   noctalia.log("[mihomo-control/service] " .. tostring(msg))
@@ -971,6 +975,90 @@ end
 -- sudo -n is only the fallback when pkexec is not installed, so a passwordless
 -- rule still works without a terminal.
 
+-- ── Service unit ────────────────────────────────────────────────────────────
+--
+-- The systemd unit name is packaging-specific: openSUSE (and most other
+-- distributions) ship mihomo.service, while Fedora ships clash-meta.service.
+-- The unit is therefore resolved from /etc/os-release immediately before a
+-- systemctl call, so the status chip never targets a unit that does not exist
+-- on the host. The advanced "service_unit" setting overrides the detection for
+-- setups that renamed the unit.
+
+local MIHOMO_UNIT = "mihomo.service"
+local CLASH_META_UNIT = "clash-meta.service"
+local SERVICE_ACTIONS = { start = true, stop = true, restart = true }
+
+local SERVICE_UNIT = MIHOMO_UNIT
+local service_os = ""
+local published_service_info = nil
+
+local function os_release_value(raw, key)
+  local value = raw:match("\n" .. key .. "=([^\n]*)") or raw:match("^" .. key .. "=([^\n]*)")
+  if value == nil then
+    return ""
+  end
+  value = value:gsub('^"(.*)"$', "%1")
+  return noctalia.string.trim(value):lower()
+end
+
+local UNIT_DIRS = {
+  "/etc/systemd/system",
+  "/run/systemd/system",
+  "/usr/lib/systemd/system",
+  "/lib/systemd/system",
+  "/usr/local/lib/systemd/system",
+}
+
+local function unit_installed(unit)
+  for _, dir in UNIT_DIRS do
+    if noctalia.fileExists(dir .. "/" .. unit) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Fedora's clash-meta package owns clash-meta.service; anything that reports
+-- Fedora in ID_LIKE (RHEL rebuilds) follows the same packaging. A host that has
+-- only the other unit installed keeps working: the installed unit wins.
+local function detect_service_unit()
+  local raw = noctalia.readFile("/etc/os-release")
+  if type(raw) ~= "string" or raw == "" then
+    service_os = ""
+    return MIHOMO_UNIT
+  end
+  local id = os_release_value(raw, "ID")
+  local like = os_release_value(raw, "ID_LIKE")
+  service_os = id
+  local unit = (id == "fedora" or like:find("fedora", 1, true) ~= nil) and CLASH_META_UNIT or MIHOMO_UNIT
+  local other = unit == CLASH_META_UNIT and MIHOMO_UNIT or CLASH_META_UNIT
+  if not unit_installed(unit) and unit_installed(other) then
+    return other
+  end
+  return unit
+end
+
+local function resolve_service_unit()
+  local choice = noctalia.getConfig("service_unit")
+  if choice == "mihomo" then
+    service_os = "override"
+    SERVICE_UNIT = MIHOMO_UNIT
+  elseif choice == "clash-meta" then
+    service_os = "override"
+    SERVICE_UNIT = CLASH_META_UNIT
+  else
+    SERVICE_UNIT = detect_service_unit()
+  end
+  if published_service_info == nil
+    or published_service_info.unit ~= SERVICE_UNIT
+    or published_service_info.os ~= service_os
+  then
+    published_service_info = { unit = SERVICE_UNIT, os = service_os }
+    noctalia.state.set("mihomo.service_info", published_service_info)
+  end
+  return SERVICE_UNIT
+end
+
 local function elevation_command(action)
   local description = `systemctl {action} {SERVICE_UNIT}`
   if noctalia.commandExists("pkexec") then
@@ -983,9 +1071,13 @@ local function elevation_command(action)
 end
 
 local function control_service(action)
-  if action ~= "start" and action ~= "stop" then
+  if not SERVICE_ACTIONS[action] then
     return
   end
+
+  -- Check the host OS on every dispatch: Fedora hosts run clash-meta.service,
+  -- everyone else runs mihomo.service.
+  resolve_service_unit()
 
   local argv, command = elevation_command(action)
   if argv == nil then
@@ -998,9 +1090,21 @@ local function control_service(action)
       local exit_code = result and tonumber(result.exitCode) or 1
       if exit_code == 0 then
         noctalia.notify(
-          action == "start" and noctalia.tr("notify.service_started") or noctalia.tr("notify.service_stopped"),
+          action == "start" and noctalia.tr("notify.service_started")
+            or action == "stop" and noctalia.tr("notify.service_stopped")
+            or noctalia.tr("notify.service_restarted"),
           command
         )
+        if action == "restart" then
+          -- A restart takes the controller down and back up again. Show that
+          -- window as "connecting" and let the regular poll re-confirm, instead
+          -- of firing a request at an API that is still starting and flashing a
+          -- red "Offline" in between.
+          state.connection.status = "connecting"
+          state.connection.error = ""
+          publish("connection")
+          return
+        end
         -- The unit just changed state: re-poll everything, exactly like the
         -- panel's refresh button, so the panel and widget settle without waiting
         -- for the next tick.
@@ -1220,6 +1324,9 @@ local function run_self_test(quiet)
 
   check("interval_at_load", interval_applied_at_load)
 
+  local unit = resolve_service_unit()
+  check("service_unit", unit == "mihomo.service" or unit == "clash-meta.service", unit)
+
   local passed = true
   for _, item in ipairs(checks) do
     if not item.ok then
@@ -1290,6 +1397,7 @@ function onConfigChanged()
   sync_default_server_from_plugin_settings()
   reload_settings()
   apply_interval()
+  resolve_service_unit()
   if servers_store.activeId == "default" then
     apply_active_server(false)
   else
@@ -1328,6 +1436,7 @@ end
 load_servers_store()
 reload_settings()
 apply_interval()
+resolve_service_unit()
 state.connection.host = settings.host
 state.connection.port = settings.port
 publish("connection")

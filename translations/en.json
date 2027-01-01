@@ -23,6 +23,7 @@
     "service_exit": "{command} exited with code {code}",
     "service_failed": "Service control failed",
     "service_no_elevation": "Neither pkexec nor sudo was found on PATH",
+    "service_restarted": "Mihomo service restarted",
     "service_started": "Mihomo service started",
     "service_stopped": "Mihomo service stopped"
   },
@@ -60,8 +61,8 @@
     "status_connecting": "Connecting",
     "status_offline": "Offline",
     "status_online": "Online",
-    "status_start_tooltip": "Click to start the mihomo service",
-    "status_stop_tooltip": "Click to stop the mihomo service",
+    "status_tooltip_offline": "Left-click restarts it · right-click starts it",
+    "status_tooltip_online": "Left-click restarts it · right-click stops it",
     "test_all": "Test all",
     "timeout": "timeout",
     "title": "Mihomo Control",
@@ -132,6 +133,15 @@
     "secret": {
       "description": "External-controller secret from your Mihomo config; empty when authentication is disabled.",
       "label": "Secret"
+    },
+    "service_unit": {
+      "description": "systemd unit the status button controls. Auto picks the unit that matches the host OS: mihomo.service on openSUSE and most distributions, clash-meta.service on Fedora.",
+      "label": "Service unit",
+      "options": {
+        "auto": "Auto-detect",
+        "clash-meta": "clash-meta.service",
+        "mihomo": "mihomo.service"
+      }
     },
     "subscription_url": {
       "description": "Subscription link that answers with the Subscription-Userinfo header; its upload/download/total drive the used-quota display.",

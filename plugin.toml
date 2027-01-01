@@ -1,8 +1,9 @@
 # Mihomo Control — monitor and control a Mihomo (Clash Meta) external
 # controller: live traffic, subscription quota, proxy mode, group selection,
 # latency tests and active connections, locally (127.0.0.1) or on a remote
-# host. The status chip starts and stops the local mihomo.service through
-# systemd, and the subscription URL supplies the used/total quota.
+# host. The status chip restarts or starts/stops the local systemd unit, whose
+# name follows the host OS (mihomo.service, clash-meta.service on Fedora), and
+# the subscription URL supplies the used/total quota.
 #
 # The service entry owns every HTTP request and publishes "mihomo.*" state;
 # the widget, panel and shortcut are pure subscribers and send commands
@@ -10,7 +11,7 @@
 
 id = "mdj2812/mihomo-control"
 name = "Mihomo Control"
-version = "0.4.3"
+version = "0.5.2"
 plugin_api = 43
 author = "mdj2812"
 license = "MIT"
@@ -89,6 +90,19 @@ max = 60
 advanced = true
 label_key = "settings.refresh_interval.label"
 description_key = "settings.refresh_interval.description"
+
+[[setting]]
+key = "service_unit"
+type = "select"
+default = "auto"
+advanced = true
+label_key = "settings.service_unit.label"
+description_key = "settings.service_unit.description"
+options = [
+  { value = "auto", label_key = "settings.service_unit.options.auto" },
+  { value = "mihomo", label_key = "settings.service_unit.options.mihomo" },
+  { value = "clash-meta", label_key = "settings.service_unit.options.clash-meta" },
+]
 
 [[setting]]
 key = "panel_placement"

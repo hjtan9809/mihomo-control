@@ -6,8 +6,9 @@
 -- single owner of HTTP access.
 --
 -- Sections:
---   1. Header: title, connection status button (click starts or stops the
---      Mihomo systemd service), refresh button, close button.
+--   1. Header: title, connection status button (left-click restarts the
+--      Mihomo systemd unit, right-click starts or stops it), refresh button,
+--      close button.
 --   2. Connection: mode select (rule/global/direct) plus the global-mode
 --      selector, which lists the GLOBAL policy group's members and is only
 --      usable while the mode is global.
@@ -31,6 +32,7 @@ local snapshot = {
   global = {},
   groups = {},
   servers = { activeId = "", list = {} },
+  service_info = {},
 }
 
 local server_editor_open = false
@@ -83,6 +85,7 @@ local function refresh_snapshot()
   snapshot.quota = noctalia.state.get("mihomo.quota") or snapshot.quota
   snapshot.global = noctalia.state.get("mihomo.global") or snapshot.global
   snapshot.groups = noctalia.state.get("mihomo.groups") or snapshot.groups
+  snapshot.service_info = noctalia.state.get("mihomo.service_info") or snapshot.service_info
   local servers = noctalia.state.get("mihomo.servers") or snapshot.servers
   local active_id = type(servers.activeId) == "string" and servers.activeId or ""
   if active_id ~= last_active_server_id then
@@ -493,46 +496,48 @@ local function server_editor_card()
   })
 end
 
--- The status chip doubles as the service switch: while mihomo is online a
--- click stops the systemd unit, otherwise it starts it. It keeps the classic
--- green/amber/red identity and highlights on hover so it reads as a button.
-local status_hovered = false
+-- The status indicator and the switch are two separate nodes now: the dot is a
+-- pure read-out that keeps the classic green/amber/red colours (theme roles
+-- cannot express them) and takes no pointer input, while the label next to it is
+-- an ordinary outline button — the only thing that reacts to clicks.
+local function status_dot()
+  local colors = status_color()
+  local status = snapshot.connection.status
+  local color = status == "online" and colors.online
+    or (status == "connecting" and colors.connecting or colors.offline)
+  return ui.box({ key = "status-dot", width = 8, height = 8, radius = 4, fill = color })
+end
 
+-- Left-click restarts the unit — the usual fix for a hung controller or a
+-- changed config — while right-click keeps the original toggle: stop while
+-- mihomo is online, start when it is not. A container has no onRightClick at any
+-- plugin_api, which is why the clickable part has to be a ui.button.
 local function status_button()
   local conn = snapshot.connection
   local online = conn.status == "online"
   local connecting = conn.status == "connecting"
-  local colors = status_color()
   local text = online
     and noctalia.tr("panel.status_online")
     or (connecting and noctalia.tr("panel.status_connecting") or noctalia.tr("panel.status_offline"))
-  local color = online and colors.online or (connecting and colors.connecting or colors.offline)
-  local action = online and "stop" or "start"
-  local tooltip = noctalia.tr(action == "stop" and "panel.status_stop_tooltip" or "panel.status_start_tooltip")
-  return ui.row({
+  local service_info = type(snapshot.service_info) == "table" and snapshot.service_info or {}
+  local unit = type(service_info.unit) == "string" and service_info.unit ~= "" and service_info.unit
+    or "mihomo.service"
+  return ui.button({
     key = "status-button",
-    gap = 6,
-    align = "center",
-    fill = status_hovered and "surface_container" or "surface/0.6",
-    border = status_hovered and "primary" or "outline_variant",
-    borderWidth = 1,
-    radius = 999,
-    paddingH = 10,
-    paddingV = 4,
-    tooltip = tooltip,
-    onHover = function(hovered)
-      local next_hovered = hovered == "true" or hovered == true
-      if next_hovered ~= status_hovered then
-        status_hovered = next_hovered
-        render()
-      end
-    end,
+    text = text,
+    fontSize = 12,
+    variant = "ghost",
+    controlSize = "sm",
+    tooltip = noctalia.tr(
+      online and "panel.status_tooltip_online" or "panel.status_tooltip_offline",
+      { unit = unit }
+    ),
     onClick = function()
-      send_command({ op = "service", action = action })
+      send_command({ op = "service", action = "restart" })
     end,
-  }, {
-    ui.box({ width = 8, height = 8, radius = 4, fill = color }),
-    ui.label({ text = text, fontSize = 12, color = "on_surface_variant" }),
+    onRightClick = function()
+      send_command({ op = "service", action = online and "stop" or "start" })
+    end,
   })
 end
 
@@ -859,6 +864,7 @@ render = function()
       ui.row({ align = "center", gap = 8 }, {
         ui.image({ path = "icon.png", width = 16, height = 16 }),
         ui.label({ text = noctalia.tr("panel.title"), fontSize = 16, fontWeight = "bold", flexGrow = 1 }),
+        status_dot(),
         status_button(),
         ui.button({
           glyph = "refresh",
@@ -901,6 +907,7 @@ for _, key in {
   "mihomo.global",
   "mihomo.groups",
   "mihomo.servers",
+  "mihomo.service_info",
 } do
   noctalia.state.watch(key, function(_value)
     refresh_snapshot()

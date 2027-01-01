@@ -21,7 +21,9 @@ secret.
   - `jq` — project oversized `/connections` and `/proxies` API responses during polling
   - `curl` — read the `Subscription-Userinfo` header of the subscription URL
 - `systemctl` for the status chip, and either `pkexec` (polkit agent in the
-  session) or passwordless `sudo` to elevate it
+  session) or passwordless `sudo` to elevate it. The unit name follows the host
+  OS: `mihomo.service` on openSUSE and most distributions, `clash-meta.service`
+  on Fedora (override with the advanced **Service unit** setting)
 
 ## Usage
 
@@ -49,15 +51,26 @@ the Mihomo service, refresh the status, and manage every proxy group. Next to th
 mode switch sits the **global selector**: it lists the members of the GLOBAL
 policy group, applies them with `PUT /proxies/GLOBAL`, and stays disabled unless
 the mode is *global*. GLOBAL itself is not listed as a group card. The status
-chip in the top right is a button: while mihomo is **Online** a click runs
-`pkexec systemctl stop mihomo.service`, otherwise it runs
-`pkexec systemctl start mihomo.service`. The command is sent silently — the
-polkit agent owned by your session draws the authorization prompt, no terminal
-window is opened. When `pkexec` is unavailable the plugin falls back to
-`sudo -n systemctl ...`, so a passwordless sudo rule still works. As soon as
+chip in the top right is a button: **left-click restarts** the systemd unit
+(`pkexec systemctl restart <unit>`), and **right-click keeps the start/stop
+toggle** — `stop` while mihomo is *Online*, `start` otherwise. The coloured dot
+beside the button (green online, amber connecting, red offline) is a plain
+read-out with no click handler, so only the labelled button reacts to the
+pointer. A restart is the one-click fix for a hung controller or a config that was reloaded on disk, and
+it also starts the unit when it is not running. The command is sent silently —
+the polkit agent owned by your session draws the authorization prompt, no
+terminal window is opened. When `pkexec` is unavailable the plugin falls back to
+`sudo -n systemctl ...`, so a passwordless sudo rule still works. The unit is
+resolved right before the command runs, from `/etc/os-release`:
+`clash-meta.service` on Fedora (including RHEL rebuilds that name Fedora in
+`ID_LIKE`), `mihomo.service` everywhere else. The chip's tooltip shows the unit
+in use, and the advanced **Service unit** setting forces either name. As soon as
 the command reports success the plugin re-polls version, configs, connections,
 proxy groups and the subscription quota — the same pass the refresh button
 runs — so the panel settles immediately instead of waiting for the next tick.
+A restart is the exception: the chip shows *Connecting* for the couple of
+seconds the controller needs to come back and the regular poll re-confirms it,
+rather than briefly reporting a failed request as *Offline*.
 Use the **Server** dropdown to switch between saved controller profiles (host, port,
 secret, TLS).
 **Manage** edits the active profile; profiles and per-server proxy-group order

@@ -23,6 +23,7 @@
     "service_exit": "{command} 退出码 {code}",
     "service_failed": "服务控制失败",
     "service_no_elevation": "系统 PATH 中未找到 pkexec 或 sudo",
+    "service_restarted": "Mihomo 服务已重启",
     "service_started": "Mihomo 服务已启动",
     "service_stopped": "Mihomo 服务已停止"
   },
@@ -60,8 +61,8 @@
     "status_connecting": "连接中",
     "status_offline": "离线",
     "status_online": "在线",
-    "status_start_tooltip": "点击启动 mihomo 服务",
-    "status_stop_tooltip": "点击停止 mihomo 服务",
+    "status_tooltip_offline": "左键重启 · 右键启动",
+    "status_tooltip_online": "左键重启 · 右键停止",
     "test_all": "全部测试",
     "timeout": "超时",
     "title": "Mihomo 控制",
@@ -132,6 +133,15 @@
     "secret": {
       "description": "Mihomo 配置中的外部控制器密钥；未启用认证时留空。",
       "label": "密钥"
+    },
+    "service_unit": {
+      "description": "状态按钮所控制的 systemd 单元。自动判断会按当前系统选择：openSUSE 及多数发行版用 mihomo.service，Fedora 用 clash-meta.service。",
+      "label": "服务单元",
+      "options": {
+        "auto": "自动判断",
+        "clash-meta": "clash-meta.service",
+        "mihomo": "mihomo.service"
+      }
     },
     "subscription_url": {
       "description": "会返回 Subscription-Userinfo 响应头的订阅链接，其 upload/download/total 用于显示已用流量。",
